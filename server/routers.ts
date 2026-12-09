@@ -1,10 +1,12 @@
 import { COOKIE_NAME } from "@shared/const";
+import { createDemoStore, DemoStoreError } from "@shared/demoStore";
 import { addDays, officeNow } from "@shared/format";
 import { TRPCError } from "@trpc/server";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { bookings, insurancePlans, providers, visitTypes } from "../drizzle/schema";
 import { getSessionCookieOptions } from "./_core/cookies";
+import type { TrpcContext } from "./_core/context";
 import { systemRouter } from "./_core/systemRouter";
 import { adminProcedure, publicProcedure, router } from "./_core/trpc";
 import {
@@ -25,6 +27,26 @@ import {
   patientSaveForms,
   requireDb,
 } from "./bookings";
+import { getDb } from "./db";
+
+let _serverDemoStore: ReturnType<typeof createDemoStore> | null = null;
+function getServerDemoStore() {
+  _serverDemoStore ??= createDemoStore();
+  return _serverDemoStore;
+}
+
+function markDemoHeader(ctx: TrpcContext) {
+  if (ctx.res && typeof ctx.res.setHeader === "function") {
+    ctx.res.setHeader("x-brightwater-demo", "1");
+  }
+}
+
+function mapDemoError(err: unknown): never {
+  if (err instanceof DemoStoreError) {
+    throw new TRPCError({ code: err.code, message: err.message });
+  }
+  throw err;
+}
 
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const minute = z.number().int().min(0).max(24 * 60);
@@ -48,8 +70,12 @@ const publicProvider = (p: typeof providers.$inferSelect) => ({
 });
 
 const publicRouter = router({
-  catalog: publicProcedure.query(async () => {
-    const db = await requireDb();
+  catalog: publicProcedure.query(async ({ ctx }) => {
+    const db = await getDb();
+    if (!db) {
+      markDemoHeader(ctx);
+      return getServerDemoStore().catalog();
+    }
     const cat = await loadCatalog(db);
     return {
       today: officeNow().date,
@@ -62,8 +88,20 @@ const publicRouter = router({
 
   availability: publicProcedure
     .input(z.object({ visitKey: z.string().max(40), providerId: z.number().int().nullable().optional(), token: z.string().max(32).optional() }))
-    .query(async ({ input }) => {
-      const db = await requireDb();
+    .query(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) {
+        markDemoHeader(ctx);
+        try {
+          return getServerDemoStore().availability({
+            visitKey: input.visitKey,
+            providerId: input.providerId ?? null,
+            token: input.token,
+          });
+        } catch (err) {
+          mapDemoError(err);
+        }
+      }
       let excludeBookingId: number | undefined;
       let durationMin: number | undefined;
       if (input.token) {
@@ -95,14 +133,26 @@ const publicRouter = router({
         health: healthInput.nullable().optional(),
       })
     )
-    .mutation(async ({ input }) => {
-      const db = await requireDb();
+    .mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) {
+        markDemoHeader(ctx);
+        try {
+          return getServerDemoStore().createBooking(input);
+        } catch (err) {
+          mapDemoError(err);
+        }
+      }
       const r = await createBooking(db, input);
       return { token: r.token, code: r.code };
     }),
 
-  booking: publicProcedure.input(z.object({ token: z.string().min(8).max(32) })).query(async ({ input }) => {
-    const db = await requireDb();
+  booking: publicProcedure.input(z.object({ token: z.string().min(8).max(32) })).query(async ({ ctx, input }) => {
+    const db = await getDb();
+    if (!db) {
+      markDemoHeader(ctx);
+      return getServerDemoStore().booking(input.token);
+    }
     const b = await bookingByToken(db, input.token);
     if (!b) return null;
     const d = await bookingDetail(db, b);
@@ -112,23 +162,47 @@ const publicRouter = router({
 
   reschedule: publicProcedure
     .input(z.object({ token: z.string().min(8).max(32) }).merge(slotInput))
-    .mutation(async ({ input }) => {
-      const db = await requireDb();
+    .mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) {
+        markDemoHeader(ctx);
+        try {
+          return getServerDemoStore().reschedule(input);
+        } catch (err) {
+          mapDemoError(err);
+        }
+      }
       const { token, ...slot } = input;
       await patientReschedule(db, token, slot);
       return { ok: true } as const;
     }),
 
-  cancel: publicProcedure.input(z.object({ token: z.string().min(8).max(32) })).mutation(async ({ input }) => {
-    const db = await requireDb();
+  cancel: publicProcedure.input(z.object({ token: z.string().min(8).max(32) })).mutation(async ({ ctx, input }) => {
+    const db = await getDb();
+    if (!db) {
+      markDemoHeader(ctx);
+      try {
+        return getServerDemoStore().cancel(input.token);
+      } catch (err) {
+        mapDemoError(err);
+      }
+    }
     await patientCancel(db, input.token);
     return { ok: true } as const;
   }),
 
   saveForms: publicProcedure
     .input(z.object({ token: z.string().min(8).max(32), health: healthInput }))
-    .mutation(async ({ input }) => {
-      const db = await requireDb();
+    .mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) {
+        markDemoHeader(ctx);
+        try {
+          return getServerDemoStore().saveForms(input.token, input.health);
+        } catch (err) {
+          mapDemoError(err);
+        }
+      }
       await patientSaveForms(db, input.token, input.health);
       return { ok: true } as const;
     }),
@@ -262,7 +336,10 @@ const adminRouter = router({
 export const appRouter = router({
   system: systemRouter,
   auth: router({
-    me: publicProcedure.query(opts => opts.ctx.user),
+    me: publicProcedure.query(async opts => {
+      if (!(await getDb())) markDemoHeader(opts.ctx);
+      return opts.ctx.user;
+    }),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
