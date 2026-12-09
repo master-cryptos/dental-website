@@ -3,9 +3,14 @@
   "framework": "vite",
   "buildCommand": "pnpm build:static",
   "outputDirectory": "dist/public",
+  "functions": {
+    "api/**/*.ts": {
+      "includeFiles": "drizzle/**"
+    }
+  },
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|images/).*)",
+      "source": "/((?!api/|assets/|images/|brand/).*)",
       "destination": "/index.html"
     }
   ]
