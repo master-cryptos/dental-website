@@ -1,0 +1,1 @@
+{"routes":[{"path":"/","title":"Home"},{"path":"/book","title":"Book a visit"},{"path":"/r/:token","title":"Your visit"},{"path":"/privacy","title":"Privacy"},{"path":"/admin","title":"Office dashboard"}]}
